@@ -19,13 +19,16 @@ package scan
 import (
 	"bufio"
 	"crypto/sha1"
-	cfgReader "github.com/americanexpress/earlybird/v4/pkg/config"
-	"github.com/americanexpress/earlybird/v4/pkg/utils"
+	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+
+	cfgReader "github.com/americanexpress/earlybird/v4/pkg/config"
+	"github.com/americanexpress/earlybird/v4/pkg/utils"
 )
 
 var cfg = cfgReader.EarlybirdConfig{
@@ -283,6 +286,20 @@ func Test_scanLine(t *testing.T) {
 }
 
 func Test_scanName(t *testing.T) {
+	// Create a temporary directory and test PEM file
+	tempDir := t.TempDir()
+	testPEMPath := filepath.Join(tempDir, "findme.pem")
+	
+	// Create a valid private key PEM file for testing
+	privateKeyPEM := `-----BEGIN RSA PRIVATE KEY-----
+MIIEpAIBAAKCAQEA0Z6nK7VqK8hZL3VlqGHD8UqHPVlqQFCPENV/7hqhGpH3OJ/H
+-----END RSA PRIVATE KEY-----`
+	
+	err := os.WriteFile(testPEMPath, []byte(privateKeyPEM), 0644)
+	if err != nil {
+		t.Fatalf("Failed to create test PEM file: %v", err)
+	}
+
 	type args struct {
 		file  File
 		rules []Rule
@@ -299,7 +316,8 @@ func Test_scanName(t *testing.T) {
 				rules: loadRuleConfigs(cfg, "filename", "filename.yaml"),
 				file: File{
 					Name: "findme.pem",
-					Path: "/bad/findme.pem",
+					Path: testPEMPath,
+					Raw:  []byte(privateKeyPEM),
 				},
 			},
 			wantIsHit: true,
