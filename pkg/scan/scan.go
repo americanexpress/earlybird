@@ -18,6 +18,7 @@ package scan
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha1"
 	"io"
 	"io/fs"
@@ -520,6 +521,37 @@ func (hit *Hit) determineSeverity(cfg *cfgReader.EarlybirdConfig, rule *Rule) {
 	hit.SeverityID = rule.Severity
 }
 
+// filenameScanContent returns the content of a file matched by the filename scanner.
+// Raw is only set for some inputs. Multipart uploads and git commit stream input keep
+// the content in Lines instead, and files extracted from zip archives are stored on
+// disk at Name while Path is a virtual path like archive.zip/file.pem.
+func filenameScanContent(file File) []byte {
+	if file.Raw != nil {
+		return file.Raw
+	}
+	if len(file.Lines) > 0 {
+		var buf bytes.Buffer
+		for _, line := range file.Lines {
+			value := line.LineValue
+			// Git commit stream input stores the diff, so only added lines are part of the new file.
+			if file.Name == "buffer" {
+				if !strings.HasPrefix(value, "+") {
+					continue
+				}
+				value = value[1:]
+			}
+			buf.WriteString(value)
+			buf.WriteByte('\n')
+		}
+		return buf.Bytes()
+	}
+	if fileBytes, err := os.ReadFile(file.Path); err == nil {
+		return fileBytes
+	}
+	fileBytes, _ := os.ReadFile(file.Name)
+	return fileBytes
+}
+
 // filePostProcess Check the raw byte content and specific to filename scanner.
 // This is where we want to make decision based on filename but the postprocessing is at content level.
 func (hit *Hit) filePostProcess(cfg *cfgReader.EarlybirdConfig, rule *Rule, file File) (isHit bool) {
@@ -538,12 +570,7 @@ func (hit *Hit) filePostProcess(cfg *cfgReader.EarlybirdConfig, rule *Rule, file
 		isHit = true
 	case rule.Postprocess == "pem":
 		// check and return if the file is a private PEM file
-		fileBytes := file.Raw
-		// Try to read file from path if file.Raw is nil
-		if fileBytes == nil {
-			fileBytes, _ = os.ReadFile(file.Path)
-		}
-		isHit = postprocess.IsPrivatePem(fileBytes)
+		isHit = postprocess.IsPrivatePem(filenameScanContent(file))
 		break
 	default:
 		isHit = true

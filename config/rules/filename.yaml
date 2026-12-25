@@ -23,7 +23,7 @@ rules:
     SolutionID: 11
     Severity: 1
     Confidence: 2
-    Postprocess: ''
+    Postprocess: "pem"
     CWE:
       - CWE-312
       - CWE-321
@@ -35,7 +35,7 @@ rules:
     SolutionID: 11
     Severity: 1
     Confidence: 2
-    Postprocess: ''
+    Postprocess: "pem"
     CWE:
       - CWE-312
       - CWE-321
@@ -47,7 +47,7 @@ rules:
     SolutionID: 11
     Severity: 1
     Confidence: 2
-    Postprocess: ''
+    Postprocess: "pem"
     CWE:
       - CWE-312
       - CWE-321
@@ -71,7 +71,7 @@ rules:
     SolutionID: 11
     Severity: 4
     Confidence: 2
-    Postprocess: ''
+    Postprocess: "pem"
     CWE:
       - CWE-312
       - CWE-321
