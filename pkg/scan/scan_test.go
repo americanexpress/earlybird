@@ -17,8 +17,11 @@
 package scan
 
 import (
+	"archive/zip"
 	"bufio"
+	"bytes"
 	"crypto/sha1"
+	"mime/multipart"
 	"os"
 	"path"
 	"path/filepath"
@@ -713,6 +716,145 @@ func Test_determineScanFail(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := determineScanFail(tt.cfg, tt.hit); got != tt.shouldFailScan {
 				t.Errorf("determineScanFail() = %t, want %t", got, tt.shouldFailScan)
+			}
+		})
+	}
+}
+
+const testPrivateKeyPEM = `-----BEGIN RSA PRIVATE KEY-----
+MIIEpAIBAAKCAQEA0Z6nK7VqK8hZL3VlqGHD8UqHPVlqQFCPENV/7hqhGpH3OJ/H
+-----END RSA PRIVATE KEY-----
+`
+
+const testPublicKeyPEM = `-----BEGIN PUBLIC KEY-----
+MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBAKj0F6vJBlnvw3K5nQJ3nQJ3nQJ3nQJ3
+-----END PUBLIC KEY-----
+`
+
+func splitTestLines(content string) []Line {
+	var lines []Line
+	for i, value := range strings.Split(strings.TrimSuffix(content, "\n"), "\n") {
+		lines = append(lines, Line{LineNum: i + 1, LineValue: value})
+	}
+	return lines
+}
+
+// multipartUploadFile builds the scan.File the same way pkg/file.MultipartToScanFiles does
+// for a non .jks upload: Path is "buffer", the content is in Lines, and Raw is nil.
+func multipartUploadFile(t *testing.T, name, content string) File {
+	t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	fw, err := w.CreateFormFile("scan", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	form, err := multipart.NewReader(&buf, w.Boundary()).ReadForm(1 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := form.File["scan"][0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var data bytes.Buffer
+	if _, err := data.ReadFrom(f); err != nil {
+		t.Fatal(err)
+	}
+	return File{Name: "/" + name, Path: "buffer", Lines: splitTestLines(data.String())}
+}
+
+// zipEntryFile extracts a zip the same way pkg/file.GetCompressedFiles does:
+// Name is the extracted file on disk, Path is the virtual archive path, Raw and Lines are empty.
+func zipEntryFile(t *testing.T, entry, content string) File {
+	t.Helper()
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "keys.zip")
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	wr, err := zw.Create(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wr.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zf.Close()
+
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	extractDir := t.TempDir()
+	var extracted string
+	for _, zentry := range zr.File {
+		rc, err := zentry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data bytes.Buffer
+		if _, err := data.ReadFrom(rc); err != nil {
+			t.Fatal(err)
+		}
+		rc.Close()
+		extracted = filepath.Join(extractDir, zentry.Name)
+		if err := os.MkdirAll(filepath.Dir(extracted), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(extracted, data.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return File{
+		Name: extracted,
+		Path: zipPath + "/" + filepath.Base(entry),
+	}
+}
+
+// gitStreamFile builds the scan.File the same way pkg/git.ParseGitLog does for a new file.
+func gitStreamFile(path, content string) File {
+	raw := []string{"diff --git a/" + path + " b/" + path, "new file mode 100644", "--- /dev/null", "+++ b/" + path, "@@ -0,0 +1,3 @@"}
+	for _, value := range strings.Split(strings.TrimSuffix(content, "\n"), "\n") {
+		raw = append(raw, "+"+value)
+	}
+	return File{
+		Name:  "buffer",
+		Path:  "0123456789abcdef0123456789abcdef01234567:" + path,
+		Lines: splitTestLines(strings.Join(raw, "\n")),
+	}
+}
+
+func TestPEMPostprocessFilenameSources(t *testing.T) {
+	rules := loadRuleConfigs(cfg, "filename", "filename.yaml")
+	tests := []struct {
+		name string
+		file File
+		want bool
+	}{
+		{"multipart upload with private key", multipartUploadFile(t, "upload_key.pem", testPrivateKeyPEM), true},
+		{"multipart upload with public key", multipartUploadFile(t, "upload_pub.pem", testPublicKeyPEM), false},
+		{"zip entry with private key", zipEntryFile(t, "sub/key.pem", testPrivateKeyPEM), true},
+		{"zip entry with public key", zipEntryFile(t, "sub/pub.pem", testPublicKeyPEM), false},
+		{"git stream with private key", gitStreamFile("key.pem", testPrivateKeyPEM), true},
+		{"git stream with public key", gitStreamFile("pub.pem", testPublicKeyPEM), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, hit := scanName(tt.file, rules, &cfg)
+			if got != tt.want {
+				t.Errorf("scanName() hit = %v (code %d), want %v", got, hit.Code, tt.want)
 			}
 		})
 	}
